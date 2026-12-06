@@ -935,12 +935,13 @@ pub fn build(b: &Build, log: &dyn Fn(&str)) -> Result<BuildResult> {
     for n in 0..p1.lba.min(head.len() / ps) {
         ftl.user(n, &head[n * ps..(n + 1) * ps])?;
     }
-    let dense = b.dense_system_pages.unwrap_or(sys.pages).min(sys.pages);
+    let pages = sys.pages;
+    let dense = b.dense_system_pages.unwrap_or(pages).min(pages);
     for n in 0..dense {
         ftl.user(p1.lba + n, sys.get(n)?)?;
     }
-    if dense < sys.pages {
-        for n in sys.written()?.into_iter().filter(|&n| n >= dense && n < sys.pages) {
+    if dense < pages {
+        for n in sys.written()?.into_iter().filter(|&n| n >= dense && n < pages) {
             let page = sys.get(n)?;
             if page.iter().any(|&byte| byte != 0) {
                 ftl.user(p1.lba + n, page)?;
