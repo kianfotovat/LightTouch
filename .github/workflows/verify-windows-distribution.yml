@@ -1,0 +1,63 @@
+name: Verify Windows distribution
+
+on:
+  push:
+    branches: [verify/windows-distribution]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  smoke:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Fetch the two Windows distributions
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'lt-windows-package'
+          New-Item -ItemType Directory -Path $dir
+          gh run download 47697347234 -R kianfotovat/LightTouch -p '*Windows-x86_64*' -D $dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $zip = Get-ChildItem $dir -Recurse -Filter '*.zip' | Select-Object -First 1
+          if (-not $zip) { throw 'Portable ZIP is missing' }
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath (Join-Path $dir 'portable')
+          "PACKAGE_DIR=$dir" >> $env:GITHUB_ENV
+      - name: Check Windows binaries, resources and the firmwarekit engine
+        shell: pwsh
+        run: |
+          $dir = $env:PACKAGE_DIR
+          $exe = Get-ChildItem "$dir/portable" -Recurse -Filter 'lighttouch.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'Portable frontend is missing' }
+          $resources = Join-Path $exe.Directory.FullName 'resources'
+          $firmware = Join-Path $resources 'firmwarekit.exe'
+          $engine = Join-Path $resources 'libqemu-arm.dll'
+          $bridge = Join-Path $resources 'lighttouch-usbmuxd.exe'
+          foreach ($binary in $exe.FullName, $engine, $firmware, $bridge) {
+              $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($binary))
+              try {
+                  $reader.BaseStream.Position = 0x3c
+                  $reader.BaseStream.Position = $reader.ReadInt32()
+                  if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+                      throw "$binary is not an x86-64 PE binary"
+                  }
+              } finally { $reader.Dispose() }
+          }
+          if (-not (Test-Path "$resources/guest-tools/armv7.itpack") -or -not (Test-Path "$resources/licenses")) {
+              throw 'Guest tools or license notices are missing'
+          }
+          $env:LIGHTTOUCH_DATA = Join-Path $dir 'data'
+          $machines = & $firmware oneshot '{"mode":{"machines":{}}}' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or 'n81ap' -notin $machines.machines.board -or 'n42ap' -notin $machines.machines.board) {
+              throw 'Packaged firmwarekit could not enumerate the bundled engine boards'
+          }
+          $machines.machines | Select-Object machine,board
+          $portable = Start-Process -FilePath $exe.FullName -ArgumentList 'list' -WindowStyle Hidden -PassThru -Wait
+          if ($portable.ExitCode -ne 0) { throw "Portable CLI exited $($portable.ExitCode)" }
+          $selfContained = Get-ChildItem $dir -Recurse -Filter 'LightTouch-v*-Windows-x86_64.exe' | Select-Object -First 1
+          if (-not $selfContained) { throw 'Self-contained EXE is missing' }
+          $single = Start-Process -FilePath $selfContained.FullName -ArgumentList 'list' -WindowStyle Hidden -PassThru -Wait
+          if ($single.ExitCode -ne 0) { throw "Self-contained CLI exited $($single.ExitCode)" }
