@@ -17,6 +17,9 @@ jobs:
       LT_KEEP_WORK: '1'
     steps:
       - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Test partition validation, HFS growth and sparse NAND
         run: |
           rustup toolchain install 1.99.1 --profile minimal
@@ -27,6 +30,8 @@ jobs:
           cargo build --locked --release -p lighttouch-firmware
       - name: Fetch an existing runtime and the stock iPod touch IPSW
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libegl1 libgl1 libsdl2-2.0-0 libpulse0 libasound2t64
           work="$RUNNER_TEMP/root-partition"
           mkdir -p "$work"
           gh run download 47630968018 -R blake-lucas/LightTouch -n LightTouch-v0.0.15-ci.79-Linux-x86_64 -D "$work"
@@ -35,8 +40,12 @@ jobs:
           ./*.AppImage --appimage-extract >/dev/null
           resources=$(dirname "$(find "$work/squashfs-root" -name libqemu-arm.so -print -quit)")
           test -s "$resources/libqemu-arm.so"
-          echo "LTM_QEMU_DYLIB=$resources/libqemu-arm.so" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH=$work/squashfs-root/usr/lib:$work/squashfs-root/usr/lib/lighttouch-deps:$resources" >> "$GITHUB_ENV"
+          export LTM_QEMU_DYLIB="$resources/libqemu-arm.so"
+          export LD_LIBRARY_PATH="$work/squashfs-root/usr/lib:$resources"
+          ldd "$LTM_QEMU_DYLIB"
+          "$GITHUB_WORKSPACE/target/release/firmwarekit" oneshot '{"mode":{"machines":{}}}' | jq -e '.machines | any(.board == "n81ap")'
+          echo "LTM_QEMU_DYLIB=$LTM_QEMU_DYLIB" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
           echo "GUEST_TOOLS=$resources/guest-tools" >> "$GITHUB_ENV"
           echo "VERIFY_WORK=$work" >> "$GITHUB_ENV"
           url=$(jq -r '.entries[] | select(.id=="n81ap-10B500") | .source.url' "$GITHUB_WORKSPACE/Portable/firmware/firmware-catalog.json")
