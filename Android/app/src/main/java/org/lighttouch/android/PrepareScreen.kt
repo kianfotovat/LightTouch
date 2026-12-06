@@ -331,7 +331,7 @@ private fun ColumnScope.FilesStep(state: PrepareState, busy: Boolean, onChooseIp
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
         SwitchRow(LtIcons.Bag, "Jailbreak", jailbreakUnavailable ?: "Adds Cydia and afc2",
             state.jailbreak && jailbreakUnavailable == null, tag = "prepare_jailbreak",
-            enabled = jailbreakUnavailable == null) { if (!busy) state.jailbreak = it }
+            enabled = jailbreakUnavailable == null && !busy && !state.autoPrepare) { state.jailbreak = it }
     }
     RootPartitionPicker(firmware.rootPartition, state.rootPartitionMib, state.jailbreak && jailbreakUnavailable == null,
         enabled = !busy && !state.autoPrepare) { state.rootPartitionMib = it }
