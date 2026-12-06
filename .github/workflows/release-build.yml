@@ -37,6 +37,22 @@ on:
         description: Comma-separated - android, desktop (Linux and Windows), macos
         required: false
         default: android,desktop,macos
+  workflow_call:
+    inputs:
+      engine_ref:
+        type: string
+      guest_tools_run:
+        type: string
+      guest_tools_repo:
+        type: string
+      version:
+        type: string
+      platforms:
+        type: string
+        required: true
+    secrets:
+      ANDROID_DEBUG_KEYSTORE:
+        required: false
   # Pushing to a ci/** branch is asking for a build: every push there runs it (`git push origin HEAD:ci/build`).
   push:
     branches: ['ci/**']
@@ -46,7 +62,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: release-build-${{ github.ref }}
+  group: release-build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -59,6 +75,7 @@ jobs:
       version: ${{ steps.pick.outputs.version }}
       engine: ${{ steps.pick.outputs.engine }}
       guest_run: ${{ steps.pick.outputs.guest_run }}
+      guest_repo: ${{ steps.pick.outputs.guest_repo }}
       platforms: ${{ steps.pick.outputs.platforms }}
     env:
       GH_TOKEN: ${{ github.token }}
@@ -68,6 +85,7 @@ jobs:
         env:
           IN_ENGINE: ${{ inputs.engine_ref }}
           IN_GUEST: ${{ inputs.guest_tools_run }}
+          GUEST_REPO: ${{ inputs.guest_tools_repo || github.repository }}
           IN_VERSION: ${{ inputs.version }}
           IN_PLATFORMS: ${{ inputs.platforms }}
         run: |
@@ -75,25 +93,28 @@ jobs:
           ref="$IN_ENGINE"; [ -n "$ref" ] || ref=$(tr -d ' \n' < ci/release-engine)
           engine=$(gh api "repos/blake-lucas/qemu-ios/commits/$ref" --jq .sha)
           guest="$IN_GUEST"
-          [ -n "$guest" ] || guest=$(gh run list -R "$GITHUB_REPOSITORY" -w guest-package.yml --status success -L 1 \
+          [ -n "$guest" ] || guest=$(gh run list -R "$GUEST_REPO" -w guest-package.yml --status success -L 1 \
               --json databaseId --jq '.[0].databaseId')
-          [ -n "$guest" ] || { echo '::error::no successful Guest packages run'; exit 1; }
+          [[ "$guest" =~ ^[0-9]+$ ]] || { echo "::error::no valid Guest packages run in $GUEST_REPO"; exit 1; }
           version="$IN_VERSION"
           [ -n "$version" ] || version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)-ci.$GITHUB_RUN_NUMBER"
+          [[ "$version" =~ ^[0-9][A-Za-z0-9._-]*$ ]] || { echo '::error::invalid build version'; exit 1; }
           platforms="${IN_PLATFORMS:-android,desktop,macos}"
-          { echo "version=$version"; echo "engine=$engine"; echo "guest_run=$guest"; echo "platforms=$platforms"; } >> "$GITHUB_OUTPUT"
+          { echo "version=$version"; echo "engine=$engine"; echo "guest_run=$guest"; echo "guest_repo=$GUEST_REPO"; echo "platforms=$platforms"; } >> "$GITHUB_OUTPUT"
           echo "### LightTouch $version" >> "$GITHUB_STEP_SUMMARY"
           echo "app \`$GITHUB_SHA\`, engine \`$engine\` ($ref), guest tools from run $guest, platforms $platforms" >> "$GITHUB_STEP_SUMMARY"
 
   desktop:
     needs: setup
-    if: contains(needs.setup.outputs.platforms, 'desktop')
+    if: contains(needs.setup.outputs.platforms, 'desktop') || needs.setup.outputs.platforms == 'windows'
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
       GH_TOKEN: ${{ github.token }}
       VER: ${{ needs.setup.outputs.version }}
       CI_ROOT: ${{ github.workspace }}/ci-inputs
+      GUEST_REPO: ${{ needs.setup.outputs.guest_repo }}
+      WINDOWS_ONLY: ${{ needs.setup.outputs.platforms == 'windows' }}
     steps:
       - name: Free disk space
         run: |
@@ -123,12 +144,22 @@ jobs:
           grep -q udp_refuse_dns subprojects/slirp/src/udp.c
       - name: Pinned inputs
         run: |
-          python3 release-$VER/app/scripts/release/fetch-inputs.py "$CI_ROOT" ffmpeg appimagetool desktop-notices msys2 linux-engine-pgo windows-engine-pgo
-          gh run download "${{ needs.setup.outputs.guest_run }}" -R "$GITHUB_REPOSITORY" -n guest-tools -D "$CI_ROOT/guest-tools"
+          inputs=(ffmpeg desktop-notices msys2 windows-engine-pgo)
+          if [ "$WINDOWS_ONLY" = false ]; then inputs+=(appimagetool linux-engine-pgo); fi
+          python3 release-$VER/app/scripts/release/fetch-inputs.py "$CI_ROOT" "${inputs[@]}"
+          gh run download "${{ needs.setup.outputs.guest_run }}" -R "$GUEST_REPO" -n guest-tools -D "$CI_ROOT/guest-tools"
           cat "$CI_ROOT/guest-tools/VERSION"
+      - name: Cache Windows Rust dependencies and build products
+        if: env.WINDOWS_ONLY == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: release-${{ env.VER }}/app -> target
+          shared-key: windows-x86_64-gnu-${{ env.RUST_VERSION }}
       - name: Linux build image
+        if: env.WINDOWS_ONLY == 'false'
         run: docker build -q -t lighttouch-linux-build -f release-$VER/app/scripts/release/linux-build.Dockerfile release-$VER/app/scripts/release
       - name: Linux dependency recipes
+        if: env.WINDOWS_ONLY == 'false'
         id: linux-recipes
         run: |
           key=$(cat release-$VER/engine/contrib/portable/{dependencies.json,crypto-dependencies.json,build-deps.py,build-crypto-deps.py,cache.py} \
@@ -138,17 +169,18 @@ jobs:
                     release-$VER/app/scripts/release/build-linux-inputs.sh | sha256sum | cut -c1-24)
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v5
+        if: env.WINDOWS_ONLY == 'false'
         id: linux-deps
         with:
           path: ci-inputs/builds/linux-desktop/bullseye-build01
           key: lt-linux-deps-${{ steps.linux-recipes.outputs.key }}
       - name: Build the Linux dependency prefixes
-        if: steps.linux-deps.outputs.cache-hit != 'true'
+        if: env.WINDOWS_ONLY == 'false' && steps.linux-deps.outputs.cache-hit != 'true'
         run: |
           LT_TRIM=1 bash release-$VER/app/scripts/release/build-linux-inputs.sh release-$VER/engine \
             "$CI_ROOT/builds/linux-desktop/bullseye-build01" lighttouch-linux-build
           du -sh "$CI_ROOT/builds/linux-desktop/bullseye-build01"
-      - name: Windows, Linux and desktop steps
+      - name: Build and package desktop targets
         env:
           LT_RELEASE_ROOT: ${{ github.workspace }}
           QEMU_IOS: ${{ github.workspace }}/release-${{ needs.setup.outputs.version }}/engine
@@ -157,11 +189,14 @@ jobs:
           LT_WIN_DEPS: ${{ github.workspace }}/ci-inputs/win-deps
           LT_DESKTOP_NOTICES: ${{ github.workspace }}/ci-inputs/notices
           LT_LINUX_IMAGE: lighttouch-linux-build
+          LT_SOURCE_REFERENCE: https://github.com/${{ github.repository }}/tree/${{ github.sha }}
           LT_JOBS: "4"
         run: |
           set -o pipefail
           app=release-$VER/app
-          for s in windows linux desktop; do
+          steps=(windows linux desktop)
+          if [ "$WINDOWS_ONLY" = true ]; then steps=(windows windows_package); fi
+          for s in "${steps[@]}"; do
             bash "$app/scripts/build-release.sh" "$VER" $s || {
               for l in windows-engine linux desktop-linux desktop-linux-package desktop-windows desktop-windows-package; do
                 [ -f "release-$VER/$l.log" ] && { echo "::group::$l.log"; tail -150 "release-$VER/$l.log"; echo "::endgroup::"; }
@@ -170,10 +205,19 @@ jobs:
             df -h / | tail -1
           done
           ls -la release-$VER/out
-      - uses: actions/upload-artifact@v6
+      - if: env.WINDOWS_ONLY == 'false'
+        uses: actions/upload-artifact@v6
         with:
           name: LightTouch-v${{ env.VER }}-Linux-x86_64
           path: release-${{ env.VER }}/out/LightTouch-v${{ env.VER }}-Linux-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - if: env.WINDOWS_ONLY == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: LightTouch-v${{ env.VER }}-Windows-x86_64-portable
+          path: release-${{ env.VER }}/out/LightTouch-v${{ env.VER }}-Windows-x86_64.zip
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
@@ -202,6 +246,7 @@ jobs:
       VER: ${{ needs.setup.outputs.version }}
       CI_ROOT: ${{ github.workspace }}/ci-inputs
       ANDROID_NDK_VERSION: 28.2.13676358
+      GUEST_REPO: ${{ needs.setup.outputs.guest_repo }}
     steps:
       - name: Free disk space
         run: |
@@ -241,7 +286,7 @@ jobs:
       - name: Pinned inputs
         run: |
           python3 release-$VER/app/scripts/release/fetch-inputs.py "$CI_ROOT" android-angle android-frontend-notices android-engine-pgo
-          gh run download "${{ needs.setup.outputs.guest_run }}" -R "$GITHUB_REPOSITORY" -n guest-tools -D "$CI_ROOT/guest-tools"
+          gh run download "${{ needs.setup.outputs.guest_run }}" -R "$GUEST_REPO" -n guest-tools -D "$CI_ROOT/guest-tools"
           cat "$CI_ROOT/guest-tools/VERSION"
       - name: Android dependency recipes
         id: android-recipes
@@ -368,6 +413,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VER: ${{ needs.setup.outputs.version }}
       CI_ROOT: ${{ github.workspace }}/ci-inputs
+      GUEST_REPO: ${{ needs.setup.outputs.guest_repo }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -396,7 +442,7 @@ jobs:
       - name: Pinned inputs
         run: |
           python3 release-$VER/app/scripts/release/fetch-inputs.py "$CI_ROOT" ffmpeg desktop-notices macos-usb-bridge
-          gh run download "${{ needs.setup.outputs.guest_run }}" -R "$GITHUB_REPOSITORY" -n guest-tools -D "$CI_ROOT/guest-tools"
+          gh run download "${{ needs.setup.outputs.guest_run }}" -R "$GUEST_REPO" -n guest-tools -D "$CI_ROOT/guest-tools"
           mkdir -p "$CI_ROOT/ltm" && ditto -x -k "$CI_ROOT/LightTouchMac-universal.zip" "$CI_ROOT/ltm"
           usb=$(find "$CI_ROOT/ltm" -path '*/Contents/MacOS/usbmuxd' -type f | head -1)
           [ -n "$usb" ] || { echo '::error::no Contents/MacOS/usbmuxd in the LightTouchMac app'; exit 1; }

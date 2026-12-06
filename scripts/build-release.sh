@@ -8,6 +8,7 @@
 #   prepare   worktrees app/ and engine/ at tags vX.Y.Z (here) and lighttouch-vX.Y.Z (qemu-ios)
 #   android   non-debuggable arm64 APK carrying the guest tools ($LT_GUEST_TOOLS)
 #   windows   the engine + FFmpeg cross-built with MinGW
+#   windows_package   the Windows desktop distribution as a portable ZIP and self-contained .exe
 #   linux     the engine in the Debian 11 image (Docker), with the USB bridge and the libraries both load
 #   desktop   the desktop app (docs/DESKTOP.md) as a Linux AppImage and a Windows .exe, from the linux and windows
 #             steps' engines
@@ -169,11 +170,9 @@ step_linux() {
 }
 
 step_desktop() {
-    local d=$R/desktop a=$R/linux-build/runtime sysroot=$R/win-deps/sysroot
+    local d=$R/desktop a=$R/linux-build/runtime
     local tools=${LT_GUEST_TOOLS:-$R/app/build/firmware-tools} n=$LT_DESKTOP_NOTICES
     need "$a/libqemu-arm.so" "Linux engine (run the linux step)"
-    need "$R/win-cross/engine/qemu-system-arm.exe.rsp" "Windows engine build (run the windows step)"
-    need "$R/engine/contrib/portable/make-shared-windows.py" "the engine's Windows DLL relink (qemu-ios dev/desktop)"
     need "$tools" "guest tools"
     rm -rf "$d"; mkdir -p "$d"
     bash "$R/app/scripts/release/build-desktop-linux.sh" > "$R/desktop-linux.log" 2>&1 ||
@@ -186,6 +185,23 @@ step_desktop() {
         --notices "sdl=$R/app/target/bullseye/sdl-notices" --group-source "engine=$GH_ENGINE" \
         --appimage "$LT_APPIMAGE_TOOLS" > "$R/desktop-linux-package.log" 2>&1 ||
         { tail -30 "$R/desktop-linux-package.log" >&2; exit 1; }
+    cp "$d/LightTouch-$V-Linux-x86_64.AppImage" "$OUTD/"
+    package_windows "$d"
+    ls -1 "$OUTD"/*.AppImage "$OUTD"/*Windows*.exe
+}
+
+step_windows_package() {
+    package_windows "$R/desktop-windows" --zip
+}
+
+package_windows() {
+    local d=$1 sysroot=$R/win-deps/sysroot
+    shift
+    local tools=${LT_GUEST_TOOLS:-$R/app/build/firmware-tools} n=$LT_DESKTOP_NOTICES
+    need "$R/win-cross/engine/qemu-system-arm.exe.rsp" "Windows engine build (run the windows step)"
+    need "$R/engine/contrib/portable/make-shared-windows.py" "the engine's Windows DLL relink (qemu-ios dev/desktop)"
+    need "$tools" "guest tools"
+    mkdir -p "$d"
     # Windows: the windows step's engine build relinked as a DLL, its DLL closure, and the app cross-built.
     python3 "$R/engine/contrib/portable/make-shared-windows.py" "$R/win-cross/engine" "$d/win-engine" \
         > "$R/desktop-windows.log" 2>&1 || { tail -30 "$R/desktop-windows.log" >&2; exit 1; }
@@ -210,9 +226,10 @@ step_desktop() {
         --app "$w/lighttouch.exe" --firmwarekit "$w/firmwarekit.exe" --engine "$d/win-engine/libqemu-arm.dll" \
         --usbmuxd "$services/lighttouch-usbmuxd.exe" --guest-tools "$tools" --lib "$services" --lib "$d/win-runtime" \
         --notices "engine=$n/windows/engine" --notices "usb=$usb/licenses" --group-source "engine=$GH_ENGINE" --onefile \
+        --source-reference "${LT_SOURCE_REFERENCE:-$GH_APP}" "$@" \
         > "$R/desktop-windows-package.log" 2>&1 || { tail -30 "$R/desktop-windows-package.log" >&2; exit 1; }
-    cp "$d/LightTouch-$V-Linux-x86_64.AppImage" "$d/LightTouch-$V-Windows-x86_64.exe" "$OUTD/"
-    ls -1 "$OUTD"/*.AppImage "$OUTD"/*Windows*.exe
+    cp "$d/LightTouch-$V-Windows-x86_64.exe" "$OUTD/"
+    if [ "${1:-}" = --zip ]; then cp "$d/LightTouch-$V-Windows-x86_64.zip" "$OUTD/"; fi
 }
 
 # The Mac's shell over ssh, or this machine's when LT_MAC=local (a macOS CI runner); paths are relative to its home.
@@ -283,7 +300,7 @@ step_publish() {
 steps=("$@"); auto=0
 if [ ${#steps[@]} = 0 ]; then steps=(prepare android windows linux desktop macos finish); auto=1; fi
 for s in "${steps[@]}"; do
-    case "$s" in prepare|android|windows|linux|desktop|macos|finish|publish) ;; *) echo "unknown step: $s" >&2; exit 2 ;; esac
+    case "$s" in prepare|android|windows|windows_package|linux|desktop|macos|finish|publish) ;; *) echo "unknown step: $s" >&2; exit 2 ;; esac
 done
 mkdir -p "$R" "$OUTD"
 for s in "${steps[@]}"; do

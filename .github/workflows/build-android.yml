@@ -1,0 +1,36 @@
+name: Build Android
+
+on:
+  push:
+    branches: ['build/android/**']
+  workflow_dispatch:
+    inputs:
+      engine_ref:
+        description: Engine commit, branch or tag (blank uses ci/release-engine)
+        type: string
+      guest_tools_run:
+        description: Guest packages run ID (blank uses the newest successful run)
+        type: string
+      guest_tools_repo:
+        description: Repository that produced the guest-tools artifact
+        type: string
+        default: blake-lucas/LightTouch
+      version:
+        description: Artifact version (blank uses the Cargo version with a CI suffix)
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/release-build.yml
+    with:
+      platforms: android
+      engine_ref: ${{ inputs.engine_ref }}
+      guest_tools_run: ${{ inputs.guest_tools_run }}
+      guest_tools_repo: ${{ inputs.guest_tools_repo || 'blake-lucas/LightTouch' }}
+      version: ${{ inputs.version }}
+    secrets:
+      ANDROID_DEBUG_KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
