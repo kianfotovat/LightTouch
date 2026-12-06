@@ -41,6 +41,8 @@ Both recorded on a Pixel 10. Click to watch on YouTube.
 
 Install the APK on Android, or unpack the build for your computer, and choose **Get started**. Pick a device and iOS version, and LightTouch downloads iOS and prepares it (the iPod touch 2G on iOS 3.1.3 takes about a minute). You don't need any files of your own; if you already have the IPSW, you can choose it instead of downloading. The iPod touch 1G and 2G and the original iPhone also need a boot file, which LightTouch downloads for you. [docs/ASSETS.md](docs/ASSETS.md) says where everything comes from.
 
+For a new device with separate System and Data volumes, choose **Root partition size** during preparation. LightTouch recommends 4 GiB with Jailbreak enabled to leave room for Cydia packages and tweaks. More room for iOS means less room for apps and their data. Existing devices keep their original layout. See [Firmware preparation](Portable/firmware/README.md) for supported devices and host storage details.
+
 Then start the device. Use the on-screen Home, Sleep/Wake and volume buttons, and **Stop** to shut iOS down cleanly. Each device keeps its own storage, and the prepared system is never changed.
 
 On a computer the mouse is your finger: click to tap and drag to swipe. Hold Alt (Option on a Mac) while dragging to pinch or rotate with two fingers, and add Shift to move two fingers together. H is Home, P is Sleep/Wake, + and − set the volume, and the arrow keys tilt the device for games you steer by tilting. The **?** button beside Settings lists them all. The device list on the left holds every device you've set up, the bag button opens the Legacy Store, and full screen, rotation for landscape apps, screenshots and a performance overlay are a click away.
@@ -54,6 +56,8 @@ Guests run through QEMU's TCG dynamic translation; there is no hardware virtuali
 ## Building and contributing
 
 The desktop app and `firmwarekit` (the preparer every platform uses) are one Rust workspace: `cargo build` ([docs/DESKTOP.md](docs/DESKTOP.md)). `scripts/build.sh` builds the engines, the Android APK and (on a Mac, over ssh) the guest tools; `scripts/build-release.sh` builds a release for all four platforms. [docs/BUILDING.md](docs/BUILDING.md) covers the inputs, and [CONTRIBUTING.md](CONTRIBUTING.md) the repository layout, firmware preparation, tests and style. Development happens on `dev/*` branches of this repository and the engine; releases come from `main`.
+
+In your fork's **Actions** tab, use **Build Windows** for the x86-64 portable ZIP and self-contained EXE, or **Build Android** for the signed ARM64 APK. Open the finished run and download the package under **Artifacts**. See [CI builds](docs/BUILDING.md#ci-builds) for workflow options.
 
 ## License and credits
 

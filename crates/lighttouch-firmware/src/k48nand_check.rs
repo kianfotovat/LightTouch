@@ -523,7 +523,8 @@ pub fn check(dir: &Path, mbr: Option<&Path>, system: Option<&Path>, log: &dyn Fn
                 }
                 let got = lpn_data(lba + n)?;
                 let patched = got.as_ref().is_some_and(|g| g.windows(12).any(|w| w == b"/dev/disk0s2"));
-                if got.as_ref() != Some(&want) && !patched {
+                let matches = got.as_ref().map_or_else(|| want.iter().all(|&byte| byte == 0), |page| page == &want);
+                if !matches && !patched {
                     bad += 1;
                 }
             }

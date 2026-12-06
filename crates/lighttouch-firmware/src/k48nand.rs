@@ -1067,6 +1067,40 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn root_partition_maps_hfs_metadata_and_leaves_new_space_sparse() -> Result<()> {
+        use crate::hfs::Editor;
+
+        let dir = temp("root-partition");
+        let geo = Geometry::selfcheck();
+        let mbr = dir.join("mbr");
+        let system = dir.join("system.img");
+        let out = dir.join("store");
+        let initial_mib = 16;
+        let grown_mib = 64;
+        let table = make_mbr(&geo, grown_mib)?;
+        let partition = partitions(&table)[0];
+        std::fs::write(&mbr, &table)?;
+        Editor::format(&system, initial_mib << 20, "System", false, 1_700_000_000)?;
+        Editor::grow(&system, grown_mib << 20)?;
+        let mut b = Build::new(&mbr, b"Darwin Kernel Version selfcheck".to_vec(), &system, DataVolume::None, &out);
+        b.geometry = geo.clone();
+        b.dense_system_pages = Some((initial_mib << 20) as usize / geo.page_size);
+        build(&b, &|_| {})?;
+        assert!(k48nand_check::check(&out, Some(&mbr), Some(&system), &|_| {})?);
+
+        let store = StoreReader::open(&out, &geo, None)?;
+        let map = store.yaftl_map()?;
+        assert_eq!(map[partition.lba + partition.count / 2], 0);
+        let (first, _) = store.read_vpn(map[partition.lba] as usize - 1)?.expect("volume header");
+        let (last, _) = store.read_vpn(map[partition.lba + partition.count - 1] as usize - 1)?.expect("alternate header");
+        assert_eq!(&first[1024..1536], &last[3072..3584]);
+        assert_eq!(crate::hfs::be32(&first, 1024 + 44) as usize, partition.count);
+        drop(store);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     /// 3.0's layout of the same part (vendor type 0x10001): one VFL bank, 1024-page superblocks, a one-page block TOC.
     #[test]
     fn one_bank_geometry_for_ios30() {

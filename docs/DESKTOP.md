@@ -72,6 +72,10 @@ On Linux the window opens on Wayland when the session has it, else X11; `LIGHTTO
 (the app log names it). GNOME's Wayland leaves the title bar to the app, which draws an Adwaita-style one (winit's
 `wayland-csd-adwaita`); KDE Plasma, wlroots compositors and X11 window managers draw their own.
 
+When preparing a new device with the desktop CLI, `lighttouch prepare ID --root-partition-mib 4096` requests a
+4 GiB root partition on supported firmware. Use `--root-partition-mib default` to keep the firmware allocation,
+including with `--jailbreak`. See [Firmware preparation](../Portable/firmware/README.md#root-partition-size).
+
 `LIGHTTOUCH_DATA` overrides the data folder (default `~/.local/share/LightTouch`, `%LOCALAPPDATA%\LightTouch\App`,
 `~/Library/Application Support/LightTouch`); `LIGHTTOUCH_RESOURCES` the bundled resources folder. Settings > Storage
 can keep the devices elsewhere (settings.json's `library`, read by the app and the developer commands alike; logs and

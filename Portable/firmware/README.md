@@ -13,7 +13,19 @@ build/firmwarekit/linux/firmwarekit create --catalog Portable/firmware/firmware-
 
 `create` prints one JSON event per line (`begin` with each step's expected seconds, `step`, `progress`, `warning`, `error`, `done`). iOS 4 and later boot the new system with the LightTouch engine (`firmwarekit oneshot`, which loads `LTM_QEMU_DYLIB`, else the `libqemu-arm` library beside it): once to create the data-protection keybag, and on the A4 boards once more so iOS finishes its first-start setup (`it_seal` halts it). The iPod touch 2G's keybag boot runs its boot ROM (iBoot-240.4), which no IPSW carries: pass it with `--bootrom`. On Android the boot asks the system for fast cores and performance hints.
 
-firmwarekit reads and writes disk images itself: UDIF to raw, then HFS+ extracted to a folder and rebuilt, case-insensitive volumes included. Hard links are kept as they were when unchanged, since Android cannot make them.
+## Root partition size
+
+The root partition holds iOS system files, jailbreak packages and tweaks. When preparing a new device, the desktop and Android apps offer the firmware default and supported sizes from 2, 3, 4 and 6 GiB. The iPad 1, iPod touch 3G and 4G, and iPhone 3GS and 4 use the split NAND layout. The iPhone 5 has a 3 GiB minimum and uses a separate restore layout. The original iPhone and iPod touch 1G and 2G use a single volume with a fixed size.
+
+Automatic uses the firmware allocation on standard devices and recommends 4 GiB on devices prepared with Cydia. Choose **Default** to use the original firmware allocation even with Jailbreak enabled. The iPhone 5 preparation does not install Cydia. LightTouch keeps `/.cydia_no_stash` on Cydia installations so Cydia leaves system files on the already-expanded root volume.
+
+Both `firmwarekit create` and `lighttouch prepare` accept `--root-partition-mib 4096`, another whole MiB value, or `--root-partition-mib default`. The preparer checks the recipe, restore metadata and HFS image. Added root capacity comes out of Data, with at least 2 GiB reserved for Data on custom layouts. This setting is for new preparation only. Existing devices and imports keep their storage layout.
+
+The work images grow as sparse files where the host supports them. The split NAND writer maps added space as files and filesystem metadata need it, and the iPhone 5 restore stream carries allocated blocks. Larger bitmaps, metadata and later guest writes can add to actual disk usage. On a filesystem without sparse-file support the temporary images can take their full logical size. The decrypt cache contains stock IPSW components only, and each preparation builds new volumes and records their capacities in `device.lock.json`.
+
+## How preparation runs
+
+firmwarekit extracts the raw volume from UDIF and edits the HFS image directly, preserving filesystem metadata across supported hosts.
 
 Measured on Linux: n72ap-7E18 takes 39 s (no boots), n72ap-8C148 53 s, and n81ap-10B500 about 4½ minutes, against 7 minutes before it installed the preinstalled assets itself and turned off the dead services (interleaved on the same host). On a Poco F3, n72ap-7E18 takes 54 s.
 
