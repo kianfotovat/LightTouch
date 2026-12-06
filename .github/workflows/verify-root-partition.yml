@@ -1,0 +1,128 @@
+name: Verify root partition sizing
+
+on:
+  push:
+    branches: [verify/root-partition-sizing]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LT_KEEP_WORK: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test partition validation, HFS growth and sparse NAND
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          cargo test --locked --release -p lighttouch-firmware --lib root_partition
+          cargo test --locked --release -p lighttouch-firmware --lib standard_geometry
+          cargo test --locked --release -p lighttouch-firmware --lib mbr_matches_unit
+          cargo build --locked --release -p lighttouch-firmware
+      - name: Fetch an existing runtime and the stock iPod touch IPSW
+        run: |
+          work="$RUNNER_TEMP/root-partition"
+          mkdir -p "$work"
+          gh run download 47630968018 -R blake-lucas/LightTouch -n LightTouch-v0.0.15-ci.79-Linux-x86_64 -D "$work"
+          cd "$work"
+          chmod +x ./*.AppImage
+          ./*.AppImage --appimage-extract >/dev/null
+          resources=$(dirname "$(find "$work/squashfs-root" -name libqemu-arm.so -print -quit)")
+          test -s "$resources/libqemu-arm.so"
+          echo "LTM_QEMU_DYLIB=$resources/libqemu-arm.so" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$work/squashfs-root/usr/lib:$work/squashfs-root/usr/lib/lighttouch-deps:$resources" >> "$GITHUB_ENV"
+          echo "GUEST_TOOLS=$resources/guest-tools" >> "$GITHUB_ENV"
+          echo "VERIFY_WORK=$work" >> "$GITHUB_ENV"
+          url=$(jq -r '.entries[] | select(.id=="n81ap-10B500") | .source.url' "$GITHUB_WORKSPACE/Portable/firmware/firmware-catalog.json")
+          curl -fLSs --retry 3 "$url" -o stock.ipsw
+      - name: Compare default and automatic jailbreak preparation for iPod touch 4G
+        run: |
+          set -euo pipefail
+          fwkit="$GITHUB_WORKSPACE/target/release/firmwarekit"
+          catalog="$GITHUB_WORKSPACE/Portable/firmware/firmware-catalog.json"
+          args=(--catalog "$catalog" --id n81ap-10B500 --ipsw stock.ipsw --skip-setup --guest-tools "$GUEST_TOOLS" --cache cache)
+          cd "$VERIFY_WORK"
+          if "$fwkit" create "${args[@]}" --root-partition-mib 16000 --out bad; then
+            echo "An oversized root was accepted" >&2
+            exit 1
+          fi
+          "$fwkit" create "${args[@]}" --jailbreak --root-partition-mib default --stop-after volumes --out default 2>default.log || { cat default.log; exit 1; }
+          "$fwkit" create "${args[@]}" --jailbreak --stop-after volumes --out expanded 2>expanded.log || { cat expanded.log; exit 1; }
+          grep 'reusing verified decrypt-cache manifest' expanded.log
+          "$fwkit" hfs-list expanded/work/system.img .cydia_no_stash | grep -F .cydia_no_stash
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import struct
+
+          def inspect(name):
+              preparation = pathlib.Path(name)
+              sizes = json.loads((preparation / "fit.json").read_text())["partitions"]
+              system = preparation / "work" / "system.img"
+              data = preparation / "work" / "data.img"
+              table = (preparation / "work" / "mbr.bin").read_bytes()
+              root_lba, root_blocks = struct.unpack_from("<II", table, 454)
+              data_lba, data_blocks = struct.unpack_from("<II", table, 470)
+              assert root_lba == 63 and data_lba > root_lba + root_blocks
+              assert sizes["root_partition_mib"] * 2**20 == root_blocks * 4096 == system.stat().st_size
+              assert sizes["data_partition_bytes"] == data_blocks * 4096 == data.stat().st_size >= 2**31
+
+              def hfs(path):
+                  with path.open("rb") as file:
+                      file.seek(1024)
+                      header = file.read(512)
+                      file.seek(-1024, 2)
+                      assert header == file.read(512), path
+                  assert header[:2] in (b"H+", b"HX"), path
+                  block, count, free_count = struct.unpack_from(">III", header, 40)
+                  assert block * count == path.stat().st_size, path
+                  return free_count * block, path.stat().st_blocks * 512
+
+              free, allocated = hfs(system)
+              hfs(data)
+              print(f"{name}: root {root_blocks / 256:.1f} MiB, free {free / 2**20:.1f} MiB, actual host root image {allocated / 2**20:.1f} MiB, data {data_blocks / 256:.1f} MiB")
+              return system.stat().st_size, free, allocated
+
+          old, new = inspect("default"), inspect("expanded")
+          assert new[0] == 4 * 2**30
+          assert new[1] - old[1] > 2**30
+          assert abs(new[2] - old[2]) < 128 * 2**20
+          PY
+      - name: Prepare the enlarged K48 NAND and run its guest preparation boots
+        run: |
+          set -euo pipefail
+          cd "$VERIFY_WORK"
+          rm -rf default expanded
+          "$GITHUB_WORKSPACE/target/release/firmwarekit" create \
+            --catalog "$GITHUB_WORKSPACE/Portable/firmware/firmware-catalog.json" --id n81ap-10B500 \
+            --ipsw stock.ipsw --out booted --guest-tools "$GUEST_TOOLS" --cache cache \
+            --skip-setup --jailbreak --root-partition-mib 4096 2>booted.log || { tail -100 booted.log; exit 1; }
+          grep -E 'root partition|Writing the NAND|Creating the data-protection keybag|SpringBoard|shut down' booted.log || true
+          jq -e '.partitions.root_partition_mib == 4096' booted/device.lock.json
+          du -h booted/nand/nand.qcow2
+          rm -rf booted cache stock.ipsw
+      - name: Build stock iPhone 5 HFS images at 4 GiB
+        run: |
+          set -euo pipefail
+          cd "$VERIFY_WORK"
+          catalog="$GITHUB_WORKSPACE/Portable/firmware/firmware-catalog.json"
+          url=$(jq -r '.entries[] | select(.id=="n42ap-14G61") | .source.url' "$catalog")
+          curl -fLSs --retry 3 "$url" -o a6.ipsw
+          "$GITHUB_WORKSPACE/target/release/firmwarekit" create \
+            --catalog "$catalog" --id n42ap-14G61 --ipsw a6.ipsw --out a6 --guest-tools "$GUEST_TOOLS" \
+            --root-partition-mib 4096 --stop-after volumes 2>a6.log || { tail -80 a6.log; exit 1; }
+          jq -e '.partitions.root_partition_mib == 4096 and .partitions.data_partition_bytes == 11688255488' a6/fit.json
+          python3 - <<'PY'
+          import struct
+          with open("a6/work/system.img", "rb") as image:
+              image.seek(1064)
+              block, total, free = struct.unpack(">III", image.read(12))
+              assert block * total == 4 * 2**30
+              print(f"iPhone 5: {block * total / 2**30:.1f} GiB root, {block * free / 2**20:.1f} MiB free")
+          PY
