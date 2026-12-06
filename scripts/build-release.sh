@@ -191,7 +191,9 @@ step_desktop() {
 }
 
 step_windows_package() {
-    package_windows "$R/desktop-windows" --zip
+    local d=$R/desktop-windows
+    rm -rf "$d"
+    package_windows "$d" --zip
 }
 
 package_windows() {
