@@ -169,9 +169,12 @@ impl RestoreInfo {
     }
 
     /// The system partition a restore gives a `storage` ("16g") unit, in MiB: minimum plus padding.
-    pub fn system_partition_mib(&self, storage: &str) -> Option<i64> {
+    pub fn system_partition_mib(&self, storage: &str) -> Result<i64> {
         let gb = storage.strip_suffix(['g', 'G']).unwrap_or(storage);
-        self.minimum_system_mib.map(|m| m + self.system_padding_mib.get(gb).copied().unwrap_or(0))
+        let Some(minimum) = self.minimum_system_mib else { return Ok(0) };
+        let padding = self.system_padding_mib.get(gb).copied().unwrap_or(0);
+        minimum.checked_add(padding).filter(|&total| total >= 0 && minimum >= 0 && padding >= 0)
+            .ok_or_else(|| crate::unsupported!("Restore.plist has an invalid system partition size"))
     }
 
     /// (ProductType, ProductBuildVersion, BoardConfig) must be the entry's. The 1.1.2 beta gives ProductType as the

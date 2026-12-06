@@ -106,6 +106,7 @@ pub fn start(app: &mut App) {
                 bootrom: None,
                 name: None,
                 jailbreak: false,
+                root_partition_mib: None,
                 ipas: Vec::new(),
                 no_game_center: false,
                 unchecked_ipsw: false,

@@ -3,7 +3,7 @@
 use super::{App, Page, icons, setup, theme, widgets};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, RichText, Sense, Ui, vec2};
 use lighttouch_catalog::Bootrom;
-use lighttouch_catalog::catalog::{Catalog, DeviceGroup, Firmware, RECOMMENDED, Support};
+use lighttouch_catalog::catalog::{Catalog, DeviceGroup, Firmware, RECOMMENDED, RootPartition, Support};
 use lighttouch_model::prepare::{self, IpswCheck, IpswSource, PrepareRequest};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -36,6 +36,7 @@ pub struct PrepareState {
     pub bootrom: Option<PathBuf>,
     pub name: String,
     pub jailbreak: bool,
+    pub root_partition_mib: Option<u32>,
     pub error: Option<String>,
     /// When the running preparation started (for the elapsed time).
     pub started: Option<Instant>,
@@ -77,6 +78,7 @@ impl PrepareState {
         self.bootrom = request.bootrom.filter(|p| p.is_file());
         self.name = request.name.unwrap_or_default();
         self.jailbreak = request.jailbreak;
+        self.root_partition_mib = request.root_partition_mib;
         let download = if self.ipsw_file.is_none() { "; its download picks up where it left off" } else { "" };
         self.error = Some(format!("LightTouch closed before this preparation finished. Prepare it again{download}."));
         self.step = Step::Files;
@@ -218,6 +220,9 @@ fn version_step(app: &mut App, ui: &mut Ui) {
                 };
                 let subtitle = format!("Released {} · build {}", firmware.released_label(), firmware.build);
                 if choice_row(ui, &p, icons::PACKAGE, &title, &subtitle, None).clicked() {
+                    if app.prepare.firmware.as_deref() != Some(firmware.id.as_str()) {
+                        app.prepare.root_partition_mib = None;
+                    }
                     app.prepare.firmware = Some(firmware.id.clone());
                     app.prepare.clear_ipsw();
                     app.prepare.error = None;
@@ -386,6 +391,37 @@ fn files_step(app: &mut App, ui: &mut Ui) {
             ui.add_enabled_ui(unavailable.is_none(), |ui| widgets::switch(ui, &p, &mut app.prepare.jailbreak));
         });
     });
+    ui.add_space(8.0);
+    widgets::card(ui, &p, |ui| {
+        let choice = &mut app.prepare.root_partition_mib;
+        if let Some(policy) = firmware.root_partition() {
+            let selected = policy.select(*choice, app.prepare.jailbreak);
+            let automatic = policy.select(None, app.prepare.jailbreak);
+            let label = |mib| if mib == 0 { "Default".to_string() } else { format!("{} GiB", mib / 1024) };
+            let automatic_label = if automatic == 0 { "Automatic (Default)".into() } else { format!("Automatic ({} recommended)", label(automatic)) };
+            widgets::setting_row(ui, &p, icons::CPU, "Root partition size",
+                "Holds iOS system files, jailbreak packages and tweaks. A larger root leaves less space for data.", |ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        egui::ComboBox::from_id_salt("root-partition-size")
+                            .selected_text(choice.map_or_else(|| automatic_label.clone(), label))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(choice, None, automatic_label);
+                                ui.selectable_value(choice, Some(0), "Default");
+                                for mib in RootPartition::PRESETS_MIB.into_iter().filter(|&mib| policy.allows(mib)) {
+                                    ui.selectable_value(choice, Some(mib), label(mib));
+                                }
+                            });
+                    });
+                });
+            if selected != 0 && policy.allows(selected) {
+                let data_gib = f64::from(policy.data_budget_mib - selected) / 1024.0;
+                ui.label(widgets::muted(&p, format!("About {data_gib:.1} GiB for the data partition")));
+            }
+        } else {
+            *choice = None;
+            widgets::setting_row(ui, &p, icons::CPU, "Root partition size", "This device uses one fixed-size volume.", |_| {});
+        }
+    });
 
     if let Some(error) = &app.prepare.error {
         ui.add_space(8.0);
@@ -416,6 +452,7 @@ fn files_step(app: &mut App, ui: &mut Ui) {
             bootrom: app.prepare.bootrom.clone(),
             name: Some(app.prepare.name.clone()).filter(|n| !n.trim().is_empty()),
             jailbreak: app.prepare.jailbreak,
+            root_partition_mib: app.prepare.root_partition_mib,
             ipas: Vec::new(),
             no_game_center: false,
             unchecked_ipsw: app.prepare.ipsw_file.is_some() && app.prepare.ipsw_unchecked,
@@ -565,6 +602,7 @@ fn apply_ipsw_action(app: &mut App, action: IpswAction) {
             if let Some(other) = Catalog::get().find(&id) {
                 app.prepare.product = Some(other.product_type.clone());
                 app.prepare.firmware = Some(other.id.clone());
+                app.prepare.root_partition_mib = None;
                 let again = prepare::check_ipsw(&app.model.resources, &other.id, &file, &sha1);
                 settle(app, file, sha1, again);
             }

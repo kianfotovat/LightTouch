@@ -21,6 +21,7 @@ pub struct Inputs<'a> {
     pub decrypted: &'a Path,
     pub helpers: &'a Path,
     pub out: &'a Path,
+    pub layout: A6StorageLayout,
     pub language: Option<String>,
     pub keyboards: Option<Vec<String>>,
     pub seed: Option<String>,
@@ -62,7 +63,7 @@ pub fn volumes(i: &Inputs<'_>, fit: &fitcheck::Log, log: &dyn Fn(&str)) -> Resul
         return Err(crate::internal!("A6 volume output already exists"));
     }
     std::fs::create_dir_all(i.out)?;
-    let layout = A6StorageLayout::standard();
+    let layout = i.layout;
     let kernel = std::fs::read(i.decrypted.join("kernelcache.mach"))?;
     let options = system_edits::Options {
         ca_ogl: true,

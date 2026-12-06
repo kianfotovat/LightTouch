@@ -18,6 +18,7 @@ internal data class CatalogFirmware(
     val released: String, val prerelease: String, val sha1: String, val bytes: Long, val urls: List<String>,
     /** The catalog's own label: available, experimental or untested (upstream's checks, not LightTouch's). */
     val status: String = "",
+    val rootPartition: RootPartition? = null,
 ) {
     /** "3.1.3", or "4.2 beta 2" for a developer build. */
     val label get() = if (prerelease.isEmpty()) version else "$version $prerelease"
@@ -42,7 +43,26 @@ internal data class CatalogFirmware(
         (version.substringBefore('.').toIntOrNull() ?: 0) < 2 -> "Needs iPhone OS 2.0 or later"
         // Substrate's launchd hook (cynject from /etc/launchd.conf) hangs every boot after the first: docs/TODO.md.
         board == "n72ap" -> "Not on iPod touch 2G yet: it wouldn't start up again after its first restart"
+        board == "n42ap" -> "iPhone 5 preparation does not install Cydia"
         else -> null
+    }
+}
+
+/** The firmwarekit limits and recommendation, also used before the local firmware worker starts. */
+internal data class RootPartition(val minMib: Int, val dataBudgetMib: Int) {
+    val presets get() = listOf(2048, 3072, 4096, 6144).filter { it in minMib..(dataBudgetMib - 2048) }
+    fun select(choice: Int?, jailbreak: Boolean): Int = choice ?: if (jailbreak && 4096 in presets) 4096 else 0
+
+    companion object {
+        fun fromRecipe(recipe: JSONObject?): RootPartition? {
+            if (recipe == null || recipe.optString("storage") != "16g" || recipe.optString("data_size") != "partition") return null
+            val minimum = recipe.optInt("system_mib")
+            return when (recipe.optString("name")) {
+                "k48", "n18", "n81", "n88", "n90" -> RootPartition(maxOf(2048, minimum), 15333)
+                "n42" -> RootPartition(maxOf(3072, minimum), 15242)
+                else -> null
+            }
+        }
     }
 }
 
@@ -90,7 +110,8 @@ internal object FirmwareCatalog {
             }?.filter { it.startsWith("https://") } ?: emptyList()
             val prerelease = e.optString("prerelease").let { kind -> if (kind.isEmpty()) "" else "$kind ${e.optInt("prerelease_number", 0).takeIf { it > 0 } ?: ""}".trim() }
             CatalogFirmware(e.getString("id"), e.getString("board"), e.getString("product_type"), e.getString("version"), e.getString("build"),
-                e.optString("released"), prerelease, source?.optString("sha1") ?: "", source?.optLong("bytes") ?: 0L, urls, e.optString("status"))
+                e.optString("released"), prerelease, source?.optString("sha1") ?: "", source?.optLong("bytes") ?: 0L, urls,
+                e.optString("status"), RootPartition.fromRecipe(e.optJSONObject("recipe")))
         }
     }
 }

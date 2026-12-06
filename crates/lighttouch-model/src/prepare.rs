@@ -33,6 +33,9 @@ pub struct PrepareRequest {
     /// Install the jailbreak (afc2 + Cydia) during preparation.
     #[serde(default)]
     pub jailbreak: bool,
+    /// `None` follows the jailbreak recommendation; `Some(0)` selects the firmware allocation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_partition_mib: Option<u32>,
     /// IPAs installed while the device is prepared (benchmark devices: `lighttouch prepare --ipa`).
     #[serde(default)]
     pub ipas: Vec<PathBuf>,
@@ -292,6 +295,12 @@ fn prepare_device(
 ) -> Result<Finished, String> {
     let catalog = Catalog::get();
     let firmware = catalog.find(&request.firmware_id).ok_or("That iOS version isn't in the catalog")?.clone();
+    if let Some(mib) = request.root_partition_mib.filter(|&mib| mib != 0) {
+        let policy = firmware.root_partition().ok_or("This firmware uses a fixed root partition size")?;
+        if !policy.allows(mib) {
+            return Err(format!("Choose a root partition size from {} to {} MiB for this firmware", policy.min_mib, policy.max_mib()));
+        }
+    }
     availability(&ctx.resources)?;
     let _note = PendingNote::write(&ctx.dirs, &request);
     let started = Instant::now();
@@ -417,6 +426,7 @@ fn prepare_device(
         reporter,
         &mut timings,
         request.jailbreak,
+        request.root_partition_mib,
         &request.ipas,
         request.no_game_center,
         request.unchecked_ipsw,
@@ -490,6 +500,7 @@ fn run_firmwarekit(
     reporter: &Reporter,
     timings: &mut Vec<(String, f64)>,
     jailbreak: bool,
+    root_partition_mib: Option<u32>,
     ipas: &[PathBuf],
     no_game_center: bool,
     unchecked_ipsw: bool,
@@ -519,6 +530,9 @@ fn run_firmwarekit(
     }
     if jailbreak {
         command.arg("--jailbreak");
+    }
+    if let Some(mib) = root_partition_mib {
+        command.arg("--root-partition-mib").arg(if mib == 0 { "default".into() } else { mib.to_string() });
     }
     for ipa in ipas {
         command.arg("--ipa").arg(ipa);

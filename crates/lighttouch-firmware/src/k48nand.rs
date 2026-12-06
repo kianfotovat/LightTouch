@@ -10,7 +10,7 @@
 //!
 //! ```ignore
 //! let geo = Geometry::for_vendor_type(recipe.nand_vendor_type);          // the K48 recipe's store geometry
-//! std::fs::write(&mbr, k48nand::make_mbr(&geo, system_mib))?;           // volumes step
+//! std::fs::write(&mbr, k48nand::make_mbr(&geo, system_mib)?)?;          // volumes step
 //! let parts = k48nand::partitions(&std::fs::read(&mbr)?);
 //! // store step
 //! let kc = dec.join("kernelcache.mach");
@@ -585,9 +585,14 @@ impl<'a> FtlWriter<'a> {
 /// The logical disk's head as a 7B500 restore leaves it on a K48, up to partition 1 (LBA 63): p1 Apple_HFS system
 /// at 63, p3 an 8-sector 0xAF stub one sector past its end, p2 0xAE data to 45 sectors before the exported end
 /// (make_mbr; the gaps are measured on one 16 GB unit).
-pub fn make_mbr(geo: &Geometry, system_mib: usize) -> Vec<u8> {
+pub fn make_mbr(geo: &Geometry, system_mib: u64) -> Result<Vec<u8>> {
     let ps = geo.page_size;
-    let n = system_mib * (1 << 20) / ps;
+    let no_room = || crate::unsupported!("Root partition size of {system_mib} MiB does not fit the NAND layout");
+    let bytes = system_mib.checked_mul(1 << 20).ok_or_else(no_room)?;
+    let n = usize::try_from(bytes / ps as u64).map_err(|_| no_room())?;
+    if n == 0 || bytes % ps as u64 != 0 || n >= geo.exported_pages.saturating_sub(154) {
+        return Err(no_room());
+    }
     let mut head = vec![0u8; 63 * ps];
     let p3 = 63 + n + 1;
     let entries = [(0xAFu8, 63, n), (0xAE, p3 + 45, geo.exported_pages - (p3 + 45) - 45), (0xAF, p3, 8)];
@@ -602,7 +607,7 @@ pub fn make_mbr(geo: &Geometry, system_mib: usize) -> Vec<u8> {
     }
     head[510] = 0x55;
     head[511] = 0xAA;
-    head
+    Ok(head)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -835,6 +840,8 @@ pub struct Build {
     pub kernel_version: Vec<u8>,
     pub epoch: u8,
     pub system: PathBuf,
+    /// Keep the legacy root mapping below this page. In an enlarged root, map only written pages above it.
+    pub dense_system_pages: Option<usize>,
     pub s3: Option<PathBuf>,
     pub data: DataVolume,
     pub out: PathBuf,
@@ -853,6 +860,7 @@ impl Build {
             kernel_version,
             epoch: 1,
             system: system.to_path_buf(),
+            dense_system_pages: None,
             s3: None,
             data,
             out: out.to_path_buf(),
@@ -927,8 +935,17 @@ pub fn build(b: &Build, log: &dyn Fn(&str)) -> Result<BuildResult> {
     for n in 0..p1.lba.min(head.len() / ps) {
         ftl.user(n, &head[n * ps..(n + 1) * ps])?;
     }
-    for n in 0..sys.pages {
+    let dense = b.dense_system_pages.unwrap_or(sys.pages).min(sys.pages);
+    for n in 0..dense {
         ftl.user(p1.lba + n, sys.get(n)?)?;
+    }
+    if dense < sys.pages {
+        for n in sys.written()?.into_iter().filter(|&n| n >= dense && n < sys.pages) {
+            let page = sys.get(n)?;
+            if page.iter().any(|&byte| byte != 0) {
+                ftl.user(p1.lba + n, page)?;
+            }
+        }
     }
     if let Some(s3) = &b.s3
         && p3.count > 0
@@ -1034,6 +1051,22 @@ pub(crate) mod tests {
         assert_eq!(g.exported_pages, 3_925_449); // the real 16 GB unit's sector count
     }
 
+    #[test]
+    fn root_partition_mbr_preserves_data_and_reserved_sectors() {
+        for geo in [Geometry::k48_with_16gb(), Geometry::k48_with_16gb_v1()] {
+            let default = partitions(&make_mbr(&geo, 1280).unwrap());
+            let [system, data, stub, _] = partitions(&make_mbr(&geo, 4096).unwrap());
+            assert_eq!(system.lba, 63);
+            assert_eq!(system.count as u64 * 4096, 4 << 30);
+            assert_eq!(stub.lba, system.lba + system.count + 1);
+            assert_eq!(data.lba, stub.lba + 45);
+            assert_eq!(data.lba + data.count + 45, geo.exported_pages);
+            assert_eq!(default[1].count - data.count, system.count - default[0].count);
+            assert!(make_mbr(&geo, 16_384).is_err());
+            assert!(make_mbr(&geo, u64::MAX).is_err());
+        }
+    }
+
     /// 3.0's layout of the same part (vendor type 0x10001): one VFL bank, 1024-page superblocks, a one-page block TOC.
     #[test]
     fn one_bank_geometry_for_ios30() {
@@ -1107,7 +1140,7 @@ pub(crate) mod tests {
     /// make_mbr reproduces the 16 GB unit's sector 0.
     #[test]
     fn mbr_matches_unit() {
-        let head = make_mbr(&Geometry::k48_with_16gb(), 1280);
+        let head = make_mbr(&Geometry::k48_with_16gb(), 1280).unwrap();
         let unit = hex::decode(
             "00010100affeffff3f00000000000500".to_owned()
                 + "00feffffaefeffff6d0005002fe53600"

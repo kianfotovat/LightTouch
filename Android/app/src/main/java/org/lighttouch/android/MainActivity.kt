@@ -774,6 +774,8 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         val note = PreparationNote.read(this) ?: return
         val job = note.optString("destination")
         note.optString("firmwareId").takeIf { it.isNotEmpty() }?.let { prep.firmwareId = it }
+        prep.rootPartitionMib = note.optInt("rootPartitionMib", -1).takeIf { it >= 0 }
+        prep.jailbreak = note.optBoolean("jailbreak")
         fun failed(error: String) {
             PreparationNote.clear(this)
             prep.preparation = Bundle().apply { putString("state", "failed"); putString("error", error); putBoolean("consumed", true) }
@@ -886,6 +888,9 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         if (spent) { restartFirmwareForPreparation(); return }
         val selectedIpsw = prep.ipswPath
         val selectedRom = if (needsBootrom(chosen.board)) prep.romPath else ""
+        val jailbreak = prep.jailbreak && chosen.jailbreakUnavailable == null
+        val unchecked = prep.ipswUnchecked
+        val rootMib = prep.rootPartitionMib ?: -1
         prep.importError = ""
         prep.preparation = Bundle().apply { putString("state", "starting"); putString("firmwareId", chosen.id) }
         // Refused when LightTouch is in the background without a foreground service; preparation still runs.
@@ -894,8 +899,7 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
             try {
                 // firmwarekit bakes the APK's own guest helpers and packages into the system.
                 val tools = GuestTools.firmwareTools(this)
-                val state = worker.start(chosen.id, selectedIpsw, tools.absolutePath, selectedRom,
-                    prep.jailbreak && chosen.jailbreakUnavailable == null, prep.ipswUnchecked)
+                val state = worker.start(chosen.id, selectedIpsw, tools.absolutePath, selectedRom, jailbreak, unchecked, rootMib)
                 handler.post { prep.preparation = state }
             } catch (e: Exception) { handler.post { prep.preparation = Bundle().apply { putString("state", "failed"); putString("error", e.message ?: "Cannot start preparation"); putBoolean("consumed", true) } } }
         }, "prepare-start").start()

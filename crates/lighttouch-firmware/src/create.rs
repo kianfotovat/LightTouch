@@ -52,6 +52,8 @@ pub struct Options {
     /// The user chose "Use anyway" for an IPSW that isn't the entry's file (`--unchecked-ipsw`): a different SHA-1 or
     /// build is only logged. The IPSW must still hold the entry's board (ipsw_check refuses others).
     pub unchecked_ipsw: bool,
+    /// `None` follows the jailbreak recommendation, `Some(0)` forces the firmware allocation.
+    pub root_partition_mib: Option<u32>,
 }
 
 /// What the steps share; boards read and fill it.
@@ -69,6 +71,9 @@ pub struct Context {
     pub udid: Option<String>,
     /// The Cydia bootstrap (recipe option jailbreak), fetched by the decrypt step.
     pub cydia: Option<PathBuf>,
+    pub root_partition_mib: u32,
+    /// Effective System and Data capacities for the split layouts.
+    pub partition_bytes: Option<(u64, u64)>,
     /// Filled by `volumes`.
     pub activation: Option<ActivationResult>,
     pub guest_package: Option<Record>,
@@ -107,6 +112,23 @@ impl Context {
     }
     pub fn warn(&self, s: &str) {
         self.log(&format!("warning: {s}"));
+    }
+
+    pub fn restore_system_mib(&self) -> Result<i64> {
+        self.restore.as_ref().ok_or_else(|| filled("Restore.plist"))?
+            .system_partition_mib(&self.recipe.storage)
+    }
+
+    pub fn check_root_minimum(&self, minimum_mib: i64) -> Result<()> {
+        if self.root_partition_mib != 0 && i64::from(self.root_partition_mib) < minimum_mib {
+            return Err(crate::unsupported!("Root partition size must be at least {minimum_mib} MiB for this IPSW"));
+        }
+        Ok(())
+    }
+
+    fn partition_record(&self) -> Option<Value> {
+        let (system, data) = self.partition_bytes?;
+        Some(json!({"root_partition_mib": system >> 20, "data_partition_bytes": data}))
     }
 }
 
@@ -220,6 +242,7 @@ fn iso8601(unix: i64) -> String {
 pub fn run(o: Options, board: &mut dyn Board, emit: Emit) -> Result<()> {
     let e = o.entry.clone();
     let recipe = e.recipe.clone().ok_or_else(|| crate::unsupported!("{}: no recipe", e.id))?;
+    let root_partition_mib = root_partition_choice(&recipe, o.root_partition_mib)?;
     let sha1 = e.source.sha1.clone().ok_or_else(|| crate::unsupported!("{} pins no IPSW sha1", e.id))?;
     let empty = std::fs::read_dir(&o.out).map(|mut d| d.next().is_none()).unwrap_or(false);
     if !empty {
@@ -242,6 +265,8 @@ pub fn run(o: Options, board: &mut dyn Board, emit: Emit) -> Result<()> {
         seed: String::new(),
         udid: None,
         cydia: None,
+        root_partition_mib,
+        partition_bytes: None,
         activation: None,
         guest_package: None,
         engine: None,
@@ -337,11 +362,14 @@ pub fn run(o: Options, board: &mut dyn Board, emit: Emit) -> Result<()> {
         step(&c); // volumes (+ the shared bake, activation, guest package)
         board.volumes(&mut c)?;
         if c.o.stop_after_volumes {
-            let survey = json!({
+            let mut survey = json!({
                 "entry": e.id, "build": e.build, "board": e.board, "fit": c.fit.object(),
                 "guest_package": c.guest_package.as_ref().map(Record::object).unwrap_or(Value::Null),
                 "warnings": *c.warnings.lock().unwrap_or_else(|e| e.into_inner()),
             });
+            if let Some(storage) = c.partition_record() {
+                survey["partitions"] = storage;
+            }
             remove_work(&c.work);
             std::fs::write(c.file("fit.json"), lock::pretty(&survey))?;
             progress.finish();
@@ -391,7 +419,7 @@ pub fn run(o: Options, board: &mut dyn Board, emit: Emit) -> Result<()> {
         let (entry_bytes, entry_content) = entry_json(&e)?;
         let restore = c.restore.as_ref().ok_or_else(|| filled("Restore.plist"))?;
         let opt = |v: Option<Value>| v.unwrap_or(Value::Null);
-        let shared = json!({
+        let mut shared = json!({
             "format": 1, "created": iso8601(c.now), "preparation": lock::PREPARATION_SERIAL,
             "entry": {"id": e.id, "sha256": files::sha256(entry_bytes.as_bytes()), "content": entry_content},
             "build": e.build, "product_version": restore.product_version, "product_type": e.product_type,
@@ -422,6 +450,9 @@ pub fn run(o: Options, board: &mut dyn Board, emit: Emit) -> Result<()> {
             "guest_package": opt(c.guest_package.as_ref().map(Record::object)),
             "fit": c.fit.object(),
         });
+        if let Some(storage) = c.partition_record() {
+            shared["partitions"] = storage;
+        }
         let lock_value = lock::merged(shared, board.lock(&c)?);
         remove_work(&c.work);
         std::fs::write(c.file(lock::FILE_NAME), lock::pretty(&lock_value))?;
@@ -434,8 +465,47 @@ pub fn run(o: Options, board: &mut dyn Board, emit: Emit) -> Result<()> {
     result
 }
 
+fn root_partition_choice(recipe: &Recipe, choice: Option<u32>) -> Result<u32> {
+    use lighttouch_catalog::catalog::RootPartition;
+    let Some(policy) = RootPartition::for_recipe(&recipe.name, &recipe.storage, &recipe.data_size, recipe.system_mib) else {
+        return match choice {
+            None | Some(0) => Ok(0),
+            Some(_) => Err(crate::unsupported!("Root partition sizing requires a device with a supported separate data partition")),
+        };
+    };
+    let jailbreak = recipe.name != "n42" && recipe.option("jailbreak") == Some(true);
+    let mib = policy.select(choice, jailbreak);
+    if mib != 0 && !policy.allows(mib) {
+        return Err(crate::unsupported!("Root partition size must be {} to {} MiB to fit this firmware and leave at least 2 GiB for Data", policy.min_mib, policy.max_mib()));
+    }
+    Ok(mib)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn root_partition_choice_validates_geometry_and_defaults() {
+        let catalog = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Portable/firmware/firmware-catalog.json");
+        let recipe = |id| Entry::load_from_catalog(&catalog, id).unwrap().recipe.unwrap();
+        let mut k48 = recipe("n81ap-10B500");
+        assert_eq!(root_partition_choice(&k48, None).unwrap(), 0);
+        k48.options.insert("jailbreak".into(), true);
+        assert_eq!(root_partition_choice(&k48, None).unwrap(), 4096);
+        assert_eq!(root_partition_choice(&k48, Some(0)).unwrap(), 0);
+        assert_eq!(root_partition_choice(&k48, Some(4608)).unwrap(), 4608);
+        for mib in [1024, 14_000, u32::MAX] {
+            assert!(root_partition_choice(&k48, Some(mib)).is_err());
+        }
+        let a6 = recipe("n42ap-14G61");
+        assert_eq!(root_partition_choice(&a6, None).unwrap(), 0);
+        assert!(root_partition_choice(&a6, Some(2048)).is_err());
+        let single = recipe("n72ap-7E18");
+        assert_eq!(root_partition_choice(&single, None).unwrap(), 0);
+        assert!(root_partition_choice(&single, Some(4096)).is_err());
+    }
+
     #[test]
     fn iso_dates() {
         assert_eq!(super::iso8601(0), "1970-01-01T00:00:00Z");

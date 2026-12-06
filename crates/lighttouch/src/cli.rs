@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! lighttouch list
-//! lighttouch prepare <firmware id> [--ipsw FILE [--unchecked-ipsw]] [--rom FILE] [--name NAME] [--jailbreak] [--ipa FILE]...
+//! lighttouch prepare <firmware id> [--ipsw FILE [--unchecked-ipsw]] [--rom FILE] [--name NAME] [--jailbreak]
+//!     [--root-partition-mib MIB|default] [--ipa FILE]...
 //!                    [--no-game-center]
 //! lighttouch run <record id> [--seconds N] [--recover] [--shot FILE.ppm] [--script FILE] [--frames FILE] [--control]
 //!                [--network direct|archive[:yyyyMMdd]] [--lan] [--no-headphones] [--microphone]
@@ -406,14 +407,21 @@ fn save_frame(frames: &FrameReader, path: &PathBuf) -> Result<(), String> {
 
 /// Prepare a device from an IPSW through the app's own pipeline, printing its progress.
 fn prepare(dirs: DataDirs, args: &[String]) -> Result<(), String> {
+    use lighttouch_catalog::catalog::RootPartition;
     use lighttouch_model::prepare::{IpswSource, PrepareRequest};
     let firmware_id = args.first().ok_or("prepare needs a firmware id, e.g. n72ap-7E18")?.clone();
+    let root_partition_mib = if args.iter().any(|arg| arg == "--root-partition-mib") {
+        Some(RootPartition::parse(&option(args, "--root-partition-mib").unwrap_or_default())?)
+    } else {
+        None
+    };
     let request = PrepareRequest {
         firmware_id,
         ipsw: option(args, "--ipsw").map(|p| IpswSource::File(PathBuf::from(p))).unwrap_or(IpswSource::Download),
         bootrom: option(args, "--rom").map(PathBuf::from),
         name: option(args, "--name"),
         jailbreak: args.iter().any(|a| a == "--jailbreak"),
+        root_partition_mib,
         ipas: args.windows(2).filter(|w| w[0] == "--ipa").map(|w| PathBuf::from(&w[1])).collect(),
         no_game_center: args.iter().any(|a| a == "--no-game-center"),
         unchecked_ipsw: args.iter().any(|a| a == "--unchecked-ipsw"),

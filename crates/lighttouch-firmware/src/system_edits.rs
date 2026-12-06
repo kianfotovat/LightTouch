@@ -325,11 +325,14 @@ pub fn build_k48(
     log(&format!("system volume from {}", rootfs.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
     crate::udif::extract_rootfs(rootfs, &system)?;
     // The IPSW's newest file: everything the recipe writes gets dated as of it.
-    let newest = {
+    let (newest, fs_bytes) = {
         let v = Volume::open(&system, false)?;
         let bytes = v.total_blocks * v.block_size;
         if bytes > system_bytes {
             return Err(crate::unsupported!("system volume ({bytes} bytes) is larger than partition 1 ({system_bytes})"));
+        }
+        if system_bytes % v.block_size != 0 {
+            return Err(crate::unsupported!("Root partition size is not aligned to the HFS allocation block size"));
         }
         log(&format!(
             "{} {} x {} B blocks, {} free; partition 1 is {} MiB",
@@ -339,10 +342,14 @@ pub fn build_k48(
             v.free_blocks,
             system_bytes >> 20
         ));
-        v.newest_date()?
+        (v.newest_date()?, bytes)
     };
-    if std::fs::metadata(&system)?.len() != system_bytes {
+    if fs_bytes != system_bytes || std::fs::metadata(&system)?.len() != system_bytes {
         Editor::grow(&system, system_bytes)?;
+        let v = Volume::open(&system, false)?;
+        if v.total_blocks * v.block_size != system_bytes {
+            return Err(crate::internal!("The expanded HFS volume does not match the root partition size"));
+        }
     }
 
     log("editing the system volume");

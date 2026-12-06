@@ -9,7 +9,7 @@
 //! boot (the seal), to the Home screen and the guest's own shutdown.
 use crate::a6_assets;
 use crate::a6_restore;
-use crate::a6_storage::A6StorageLayout;
+use crate::a6_storage::{A6StorageLayout, MEDIA_BYTES, SYSTEM_BYTES};
 use crate::a6nand;
 use crate::boot::{self as machine, DeviceInfo};
 use crate::create::{self, Board, Context};
@@ -57,12 +57,13 @@ pub struct N42Board {
     pub vols: Option<system_edits::Built>,
     pub records: Option<PathBuf>,
     pub restore_ramdisk: Option<String>,
+    layout: A6StorageLayout,
 }
 
 impl N42Board {
     pub fn new(o: &create::Options) -> Result<N42Board> {
         let recipe = o.entry.recipe.clone().ok_or_else(|| crate::unsupported!("{}: no recipe", o.entry.id))?;
-        Ok(N42Board { recipe, helper_hardware: None, ident: None, vols: None, records: None, restore_ramdisk: None })
+        Ok(N42Board { recipe, helper_hardware: None, ident: None, vols: None, records: None, restore_ramdisk: None, layout: A6StorageLayout::standard() })
     }
 
     pub fn machine_options(&self) -> BTreeMap<String, String> {
@@ -120,9 +121,8 @@ impl N42Board {
         self.restore_ramdisk = Some(a6_restore::RESTORE_RAMDISK.to_string());
         let vols = self.vols()?;
         let ident = self.ident()?;
-        let layout = A6StorageLayout::standard();
         let work = &c.work;
-        let stream = a6_restore::stage(&vols.system, &vols.data, work, &layout)?;
+        let stream = a6_restore::stage(&vols.system, &vols.data, work, &self.layout)?;
         a6nand::create(&c.nand)?;
         let plan = self.records()?.join("activation-plan.plist");
         let inputs = a6_restore::BundleInputs {
@@ -213,6 +213,13 @@ impl Board for N42Board {
         self.ident = Some(ident);
         Ok(udid)
     }
+    fn inspect(&mut self, c: &mut Context) -> Result<()> {
+        if c.root_partition_mib != 0 {
+            c.check_root_minimum(c.restore_system_mib()?.max((SYSTEM_BYTES >> 20) as i64))?;
+            self.layout = A6StorageLayout::new(MEDIA_BYTES, u64::from(c.root_partition_mib) << 20)?;
+        }
+        Ok(())
+    }
     fn boot_files(&mut self, c: &mut Context) -> Result<()> {
         let kernel = std::fs::read(c.dec_file("kernelcache.mach")?)?;
         fitcheck::check_boot_args(&c.fit, Some(&kernel), BOOT_ARGS)?;
@@ -220,12 +227,16 @@ impl Board for N42Board {
     }
     fn volumes(&mut self, c: &mut Context) -> Result<()> {
         let records = c.work.join("a6");
+        let (system, data) = (self.layout.system_bytes, self.layout.data_bytes);
+        c.log(&format!("root partition {} MiB, data partition {} MiB", system >> 20, data >> 20));
+        c.partition_bytes = Some((system, data));
         let setup_finished = c.e().released.as_deref().and_then(release_noon);
         let inputs = crate::a6_preparation::Inputs {
             ipsw: &c.o.ipsw,
             decrypted: c.decrypted()?,
             helpers: &c.o.guest_tools,
             out: &records,
+            layout: self.layout,
             language: c.o.language.clone(),
             keyboards: c.o.keyboards.clone(),
             seed: Some(c.seed.clone()),

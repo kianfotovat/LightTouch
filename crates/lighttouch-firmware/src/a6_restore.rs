@@ -524,7 +524,40 @@ pub fn stage(system: &Path, data: &Path, work: &Path, layout: &A6StorageLayout) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::a6_storage::A6StorageLayout;
+    use crate::a6_storage::{A6StorageLayout, MEDIA_BYTES};
+    use crate::hfs::{Editor, Volume};
+
+    #[test]
+    fn root_partition_grows_hfs_and_moves_a6_data() {
+        let dir = crate::k48nand::tests::temp("a6-root-partition");
+        let layout = A6StorageLayout::new(MEDIA_BYTES, 4 << 30).unwrap();
+        let system = dir.join("system.img");
+        let data = dir.join("data.img");
+        let stream = dir.join("large.a6di");
+        Editor::format(&system, 128 << 20, "System", false, 1_700_000_000).unwrap();
+        let mut editor = Editor::open(&system).unwrap();
+        editor.write("example", b"preserved".to_vec(), Some(0o644)).unwrap();
+        editor.commit().unwrap();
+        Editor::grow(&system, layout.system_bytes).unwrap();
+        let volume = Volume::open(&system, false).unwrap();
+        assert_eq!(volume.total_blocks * volume.block_size, layout.system_bytes);
+        assert!(volume.free_blocks * volume.block_size > 3 << 30);
+        assert_eq!(Editor::open(&system).unwrap().read("example").unwrap(), b"preserved");
+        drop(volume);
+
+        Editor::format(&data, layout.data_bytes, "Data", true, 1_700_000_000).unwrap();
+        write_initial(&system, &data, &stream, &layout).unwrap();
+        let reader = File::open(&stream).unwrap();
+        let mut table = [0u8; 4096];
+        posio::read_exact_at(&reader, &mut table, 40).unwrap();
+        let parts = crate::k48nand::partitions(&table);
+        assert_eq!(parts[0].count as u64 * 4096, layout.system_bytes);
+        assert_eq!(parts[1].lba as u64 * 4096, layout.data_offset);
+        assert_eq!(parts[1].count as u64 * 4096, layout.data_bytes);
+        assert!(reader.metadata().unwrap().len() < 64 << 20);
+        drop(reader);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Builds two empty sparse HFS volumes and writes a real A6DI stream. Run explicitly:
     /// `cargo test -p lighttouch-firmware --lib a6_restore::tests::writes_a_stream -- --ignored`

@@ -408,11 +408,18 @@ fn create(args: &[String]) -> ExitCode {
     };
     let (Some(ipsw), Some(out)) = (path("--ipsw"), path("--out")) else {
         eprintln!(
-            "usage: firmwarekit create (--entry FILE | --catalog FILE --id ID) --ipsw FILE --out DIR [--seed S] [--helper FILE] [--cache DIR] [--guest-tools DIR] [[--sibling-entry FILE] --sibling-ipsw FILE] [--stop-after volumes] [--language TAG] [--keyboards A,B] [--gl-test] [--skip-setup] [--jailbreak] [--built-listing] [--bootrom FILE] [--ipa FILE]... [--no-game-center] [--unchecked-ipsw]"
+            "usage: firmwarekit create (--entry FILE | --catalog FILE --id ID) --ipsw FILE --out DIR [--seed S] [--helper FILE] [--cache DIR] [--guest-tools DIR] [[--sibling-entry FILE] --sibling-ipsw FILE] [--stop-after volumes] [--language TAG] [--keyboards A,B] [--gl-test] [--skip-setup] [--jailbreak] [--root-partition-mib MIB|default] [--built-listing] [--bootrom FILE] [--ipa FILE]... [--no-game-center] [--unchecked-ipsw]"
         );
         return ExitCode::from(64);
     };
     let setup = || -> lighttouch_firmware::error::Result<Options> {
+        let root_partition_mib = if flag("--root-partition-mib") {
+            let value = option(args, "--root-partition-mib").unwrap_or_default();
+            Some(lighttouch_catalog::catalog::RootPartition::parse(&value)
+                .map_err(|e| lighttouch_firmware::unsupported!("{e}"))?)
+        } else {
+            None
+        };
         let mut entry = match (path("--entry"), path("--catalog")) {
             (Some(e), _) => Entry::load(&e)?,
             (None, Some(c)) => Entry::load_from_catalog(&c, &option(args, "--id").unwrap_or_default())?,
@@ -460,6 +467,7 @@ fn create(args: &[String]) -> ExitCode {
             apps: args.windows(2).filter(|w| w[0] == "--ipa").map(|w| PathBuf::from(&w[1])).collect(),
             no_game_center: flag("--no-game-center"),
             unchecked_ipsw: flag("--unchecked-ipsw"),
+            root_partition_mib,
         })
     };
     let options = match setup() {

@@ -1,6 +1,6 @@
 //! The iPhone 5's flat PPN media geometry (Swift `A6StorageLayout`).
 //!
-//! Native 4096-byte sectors. System starts at 16 MiB and is 3 GiB; Data occupies everything after it.
+//! Native 4096-byte sectors. System starts at 16 MiB and defaults to 3 GiB; Data occupies everything after it.
 //! The 4096-byte MBR is a **preparation artifact** for new media, not an edit of an existing disk.
 use crate::error::Result;
 

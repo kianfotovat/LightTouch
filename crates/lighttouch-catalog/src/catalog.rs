@@ -49,9 +49,63 @@ pub struct Mirror {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Recipe {
     pub name: String,
+    #[serde(default)]
+    pub storage: String,
+    #[serde(default)]
+    pub data_size: String,
+    #[serde(default)]
+    pub system_mib: i64,
     /// The entry whose restore ramdisk boots this build's keybag one-shot (its own has no published key).
     #[serde(default)]
     pub keybag_ramdisk_from: Option<String>,
+}
+
+/// The resizable layouts keep at least 2 GiB available to Data. Preparation also checks the IPSW and actual geometry.
+pub struct RootPartition {
+    pub min_mib: u32,
+    pub data_budget_mib: u32,
+}
+
+impl RootPartition {
+    pub const RECOMMENDED_MIB: u32 = 4096;
+    pub const PRESETS_MIB: [u32; 4] = [2048, 3072, Self::RECOMMENDED_MIB, 6144];
+    pub const MIN_DATA_MIB: u32 = 2048;
+
+    pub fn for_recipe(name: &str, storage: &str, data_size: &str, system_mib: i64) -> Option<Self> {
+        if storage != "16g" || data_size != "partition" {
+            return None;
+        }
+        let (minimum, data_budget_mib) = match name {
+            // The smaller of the two YAFTL geometries, after partition gaps, rounded down to whole MiB.
+            "k48" | "n18" | "n81" | "n88" | "n90" => (2048, 15333),
+            // Flat 16,000,000,000-byte PPN media, less the 16 MiB offset before System.
+            "n42" => (3072, 15242),
+            _ => return None,
+        };
+        Some(Self { min_mib: minimum.max(u32::try_from(system_mib).ok()?), data_budget_mib })
+    }
+
+    pub fn max_mib(&self) -> u32 {
+        self.data_budget_mib - Self::MIN_DATA_MIB
+    }
+
+    pub fn allows(&self, mib: u32) -> bool {
+        (self.min_mib..=self.max_mib()).contains(&mib)
+    }
+
+    /// `None` follows the jailbreak recommendation. `Some(0)` explicitly requests the firmware's allocation.
+    pub fn select(&self, choice: Option<u32>, jailbreak: bool) -> u32 {
+        choice.unwrap_or_else(|| {
+            if jailbreak && self.allows(Self::RECOMMENDED_MIB) { Self::RECOMMENDED_MIB } else { 0 }
+        })
+    }
+
+    pub fn parse(value: &str) -> Result<u32, &'static str> {
+        if value == "default" {
+            return Ok(0);
+        }
+        value.parse::<u32>().ok().filter(|&mib| mib > 0).ok_or("--root-partition-mib needs a positive whole MiB value or 'default'")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -126,6 +180,11 @@ pub const PRODUCT_ORDER: &[&str] = &[
 ];
 
 impl Firmware {
+    pub fn root_partition(&self) -> Option<RootPartition> {
+        let recipe = self.recipe.as_ref()?;
+        RootPartition::for_recipe(&recipe.name, &recipe.storage, &recipe.data_size, recipe.system_mib)
+    }
+
     /// "3.1.3", or "4.2 beta 2" for a developer build.
     pub fn label(&self) -> String {
         if self.prerelease.is_empty() {
@@ -154,6 +213,8 @@ impl Firmware {
         } else if self.board == "n72ap" {
             // Substrate's launchd hook (cynject from /etc/launchd.conf) hangs every boot after the first: docs/TODO.md.
             Some("Not on iPod touch 2G yet: it wouldn't start up again after its first restart")
+        } else if self.board == "n42ap" {
+            Some("iPhone 5 preparation does not install Cydia")
         } else {
             None
         }

@@ -44,7 +44,13 @@ internal class PrepareState {
     /** Firmware ids this phone prepares itself: the whole catalog when the APK ships firmwarekit. */
     var step by mutableStateOf(PrepareStep.DEVICE)
     var productType by mutableStateOf("")
-    var firmwareId by mutableStateOf("")
+    private var selectedFirmwareId by mutableStateOf("")
+    var firmwareId: String
+        get() = selectedFirmwareId
+        set(value) {
+            if (value != selectedFirmwareId) rootPartitionMib = null
+            selectedFirmwareId = value
+        }
     /** A stock IPSW on this phone whose SHA-1 matched [ipswFor]'s catalog entry. */
     var ipswPath by mutableStateOf("")
     var ipswFor by mutableStateOf("")
@@ -71,6 +77,8 @@ internal class PrepareState {
     var showBetas by mutableStateOf(false)
     /** afc2 and Cydia with Substrate: firmwarekit's `create --jailbreak`, downloaded while it prepares. */
     var jailbreak by mutableStateOf(false)
+    /** null follows the Jailbreak switch, zero forces the firmware's own allocation. */
+    var rootPartitionMib by mutableStateOf<Int?>(null)
     val firmware get() = catalog.firstOrNull { it.id == firmwareId }
     val ipswReady get() = ipswPath.isNotEmpty() && ipswFor == firmwareId
     /** The boot ROM [firmware]'s device starts from; null when it starts from its prepared files. */
@@ -325,6 +333,8 @@ private fun ColumnScope.FilesStep(state: PrepareState, busy: Boolean, onChooseIp
             state.jailbreak && jailbreakUnavailable == null, tag = "prepare_jailbreak",
             enabled = jailbreakUnavailable == null) { if (!busy) state.jailbreak = it }
     }
+    RootPartitionPicker(firmware.rootPartition, state.rootPartitionMib, state.jailbreak && jailbreakUnavailable == null,
+        enabled = !busy && !state.autoPrepare) { state.rootPartitionMib = it }
     val cost = preparationCost(firmware)
     Text("Takes ${cost.time} and needs about ${cost.space} free. " + cost.note.ifEmpty { "You can leave LightTouch while it works." },
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -333,6 +343,42 @@ private fun ColumnScope.FilesStep(state: PrepareState, busy: Boolean, onChooseIp
     Button(onClick = onPrepare, enabled = !busy && !fetching && state.ipswChecking.isEmpty() && pending == null,
         modifier = Modifier.align(Alignment.CenterHorizontally).height(52.dp).testTag("start_preparation"), contentPadding = PaddingValues(horizontal = 32.dp)) {
         Text(if (state.autoPrepare) "Downloading, then preparing…" else "Prepare device", style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+private fun RootPartitionPicker(policy: RootPartition?, choice: Int?, jailbreak: Boolean, enabled: Boolean, onChange: (Int?) -> Unit) {
+    var expanded by remember(policy) { mutableStateOf(false) }
+    fun label(mib: Int) = if (mib == 0) "Default" else "${mib / 1024} GiB"
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(16.dp))
+        .background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text("Root partition size", style = MaterialTheme.typography.titleSmall)
+        val description = if (policy == null) "This device uses one fixed-size volume."
+            else "Holds iOS system files, jailbreak packages and tweaks. A larger root leaves less space for data."
+        Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (policy != null) {
+            val automatic = policy.select(null, jailbreak)
+            val automaticLabel = if (automatic == 0) "Automatic (Default)" else "Automatic (${label(automatic)} recommended)"
+            val selected = policy.select(choice, jailbreak)
+            Box {
+                FilledTonalButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.testTag("prepare_root_partition")) {
+                    Text(choice?.let(::label) ?: automaticLabel)
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    val choices = listOf(null, 0) + policy.presets
+                    for (mib in choices) {
+                        DropdownMenuItem(text = { Text(mib?.let(::label) ?: automaticLabel) }, onClick = {
+                            onChange(mib)
+                            expanded = false
+                        })
+                    }
+                }
+            }
+            if (selected > 0) {
+                val dataGib = (policy.dataBudgetMib - selected) / 1024.0
+                Text("About %.1f GiB for the data partition".format(dataGib), style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }
 

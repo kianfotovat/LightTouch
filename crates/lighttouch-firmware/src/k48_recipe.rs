@@ -160,6 +160,11 @@ impl K48Board {
         k48nand::Geometry::for_vendor_type(self.recipe.nand_vendor_type)
     }
 
+    fn default_system_mib(&self, c: &Context) -> Result<i64> {
+        // Restore.plist includes the padding for this NAND. The catalog alone can leave too little free on iOS 6.
+        Ok(self.recipe.system_mib.max(c.restore_system_mib()?))
+    }
+
     /// The iBoot names exactly one kernelcache path and it is the one the bake installs.
     pub fn kernelcache_fit(iboot: &[u8]) -> Fit {
         let piece = "kernelcache at the path iBoot loads";
@@ -350,15 +355,20 @@ impl Board for K48Board {
         Ok(())
     }
 
+    fn inspect(&mut self, c: &mut Context) -> Result<()> {
+        c.check_root_minimum(self.default_system_mib(c)?)
+    }
+
     fn volumes(&mut self, c: &mut Context) -> Result<()> {
         let mbr = c.work.join("mbr.bin");
-        // At least what a restore gives this unit (MinimumSystemPartition + padding): the catalog's 1280 MiB left an
-        // iPhone 4 6.1.3 5.0 % free on its writable root, at HFS's very-low-disk limit ("Storage Almost Full").
-        let stock = c.restore.as_ref().and_then(|r| r.system_partition_mib(&self.recipe.storage)).unwrap_or(0);
-        let system_mib = self.recipe.system_mib.max(stock);
-        c.log(&format!("system partition {system_mib} MiB (catalog {}, restore {stock})", self.recipe.system_mib));
-        std::fs::write(&mbr, k48nand::make_mbr(&self.geometry(), system_mib as usize))?;
-        let parts = k48nand::partitions(&read(&mbr)?);
+        let default = self.default_system_mib(c)?;
+        let system_mib = if c.root_partition_mib == 0 { default } else { i64::from(c.root_partition_mib) };
+        let table = k48nand::make_mbr(&self.geometry(), u64::try_from(system_mib).unwrap_or(0))?;
+        let parts = k48nand::partitions(&table);
+        let (system_bytes, data_bytes) = (parts[0].count as u64 * 4096, parts[1].count as u64 * 4096);
+        c.log(&format!("root partition {system_mib} MiB (firmware default {default} MiB), data partition {} MiB", data_bytes >> 20));
+        c.partition_bytes = Some((system_bytes, data_bytes));
+        std::fs::write(&mbr, table)?;
         self.mbr = Some(mbr);
         let mut kernelcache_img3 = None;
         if self.iboot {
@@ -395,8 +405,8 @@ impl Board for K48Board {
         let built = system_edits::build_k48(
             &c.dec_file("rootfs.dmg")?,
             &c.work,
-            parts[0].count as u64 * 4096,
-            parts[1].count as u64 * 4096,
+            system_bytes,
+            data_bytes,
             &options,
             &c.o.guest_tools,
             kernelcache_img3.as_deref(),
@@ -435,6 +445,9 @@ impl Board for K48Board {
         }
         let mut b = k48nand::Build::new(&mbr, k48nand::kernel_version(&kc)?, &built.system, k48nand::DataVolume::Image(built.data.clone()), &c.nand);
         b.geometry = self.geometry();
+        if c.root_partition_mib != 0 {
+            b.dense_system_pages = Some(self.default_system_mib(c)? as usize * 256);
+        }
         b.epoch = epoch;
         b.whitening = whitening;
         b.sig_flags = self.recipe.nand_sig_flags.map(|f| f as u32);

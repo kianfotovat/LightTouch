@@ -30,6 +30,8 @@ class FirmwareService : Service() {
     @Volatile private var process: java.lang.Process? = null
     /** The IPSW isn't the version's own and the user chose "Use anyway": firmwarekit's `--unchecked-ipsw`. */
     @Volatile private var unchecked = false
+    @Volatile private var rootPartitionMib = -1
+    @Volatile private var jailbroken = false
     /** This preparation's log (docs/LOGS.md): firmwarekit's stderr, its one-shot boots and their serial logs. */
     private var log: Logs.Writer? = null
 
@@ -38,7 +40,7 @@ class FirmwareService : Service() {
             File(applicationInfo.nativeLibraryDir, "libfirmwarekit.so").canExecute() &&
                 FirmwareCatalog.load(this@FirmwareService).any { it.id == firmwareId }
         override fun start(firmwareId: String, ipswPath: String, trustedToolsRoot: String, bootromPath: String, jailbreak: Boolean,
-                           uncheckedIpsw: Boolean): Bundle {
+                           uncheckedIpsw: Boolean, rootPartitionMib: Int): Bundle {
             check(consumed.compareAndSet(false, true)) { "A fresh firmware worker is required" }
             foreground(PREPARING)
             currentFirmwareId = firmwareId
@@ -46,9 +48,11 @@ class FirmwareService : Service() {
             val parent = File(filesDir, "prepared").apply { mkdirs() }
             val job = java.lang.Long.toHexString(SystemClock.uptimeMillis())
             destination = File(parent, "job-$job").absolutePath
-            note("preparing")
             unchecked = uncheckedIpsw
-            Thread({ prepare(firmwareId, ipswPath, File(trustedToolsRoot), bootromPath, jailbreak) }, "firmwarekit").start()
+            this@FirmwareService.rootPartitionMib = rootPartitionMib
+            jailbroken = jailbreak
+            note("preparing")
+            Thread({ prepare(firmwareId, ipswPath, File(trustedToolsRoot), bootromPath, jailbreak, rootPartitionMib) }, "firmwarekit").start()
             return status()
         }
         override fun status(): Bundle = Bundle().apply {
@@ -74,7 +78,7 @@ class FirmwareService : Service() {
      * create into `destination`, the device folder the engine worker then moves into its library as it is
      * (adoptPrepared: no pack-base, no copy, no second hash). The IPSW is only read.
      */
-    private fun prepare(firmwareId: String, ipsw: String, tools: File, bootrom: String, jailbreak: Boolean) {
+    private fun prepare(firmwareId: String, ipsw: String, tools: File, bootrom: String, jailbreak: Boolean, rootMib: Int) {
         // Preparation boots iOS (the keybag, the first start) against timeouts: the CPU stays awake while the phone
         // locks or the user switches away. The foreground service only keeps the process alive, not the CPU running.
         val awake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LightTouch:preparation")
@@ -103,6 +107,7 @@ class FirmwareService : Service() {
                 "--skip-setup") +
                 // afc2 and Cydia with Substrate, from the bootstrap firmwarekit downloads beside its cache
                 (if (jailbreak) listOf("--jailbreak") else emptyList()) +
+                (if (rootMib == -1) emptyList() else listOf("--root-partition-mib", if (rootMib == 0) "default" else rootMib.toString())) +
                 // the iPod touch 2G's keybag boot (iOS 4) runs its SecureROM, which no IPSW carries
                 (if (bootrom.isNotEmpty()) listOf("--bootrom", bootrom) else emptyList()) +
                 // the user chose "Use anyway" for an IPSW that isn't this version's own
@@ -211,7 +216,8 @@ class FirmwareService : Service() {
     }
 
     private fun note(phase: String) = PreparationNote.write(this, JSONObject().put("state", phase).put("pid", Process.myPid())
-        .put("firmwareId", currentFirmwareId).put("destination", destination).put("timings", timings).put("error", failure))
+        .put("firmwareId", currentFirmwareId).put("destination", destination).put("timings", timings).put("error", failure)
+        .put("rootPartitionMib", rootPartitionMib).put("jailbreak", jailbroken))
 
     override fun onBind(intent: Intent): IBinder = binder
     // A fresh worker replacing one that ended (LightTouch stays bound) must not inherit its foreground notification.
